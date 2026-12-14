@@ -22,9 +22,9 @@ android {
             if (ksFile.exists()) {
                 storeFile = ksFile
                 storeType = "PKCS12"
-                storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "android"
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "ytadskipper"
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "android"
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "ytadskipper"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "android"
             }
         }
     }
