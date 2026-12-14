@@ -28,6 +28,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <receiver
+            android:name=".SleepTimerReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

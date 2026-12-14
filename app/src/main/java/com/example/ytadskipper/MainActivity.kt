@@ -5,22 +5,39 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvServiceStatus: TextView
     private lateinit var tvSkippedCount: TextView
+    private lateinit var tvSleepStatus: TextView
     private lateinit var switchAutoSkip: SwitchCompat
     private lateinit var switchAutoMute: SwitchCompat
+    private lateinit var switchAutoNext: SwitchCompat
+    private lateinit var etCustomMinutes: EditText
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val countdownRunnable = object : Runnable {
+        override fun run() {
+            updateSleepStatus()
+            uiHandler.postDelayed(this, 1000L)
+        }
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == Prefs.KEY_SKIPPED_COUNT) {
-            runOnUiThread { updateSkippedCount() }
+        when (key) {
+            Prefs.KEY_SKIPPED_COUNT -> runOnUiThread { updateSkippedCount() }
+            Prefs.KEY_SLEEP_END_TIME -> runOnUiThread { updateSleepStatus() }
         }
     }
 
@@ -30,11 +47,15 @@ class MainActivity : AppCompatActivity() {
 
         tvServiceStatus = findViewById(R.id.tvServiceStatus)
         tvSkippedCount = findViewById(R.id.tvSkippedCount)
+        tvSleepStatus = findViewById(R.id.tvSleepStatus)
         switchAutoSkip = findViewById(R.id.switchAutoSkip)
         switchAutoMute = findViewById(R.id.switchAutoMute)
+        switchAutoNext = findViewById(R.id.switchAutoNext)
+        etCustomMinutes = findViewById(R.id.etCustomMinutes)
 
         switchAutoSkip.isChecked = Prefs.isAutoSkipEnabled(this)
         switchAutoMute.isChecked = Prefs.isAutoMuteEnabled(this)
+        switchAutoNext.isChecked = Prefs.isAutoNextEnabled(this)
 
         switchAutoSkip.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setAutoSkipEnabled(this, isChecked)
@@ -42,6 +63,30 @@ class MainActivity : AppCompatActivity() {
 
         switchAutoMute.setOnCheckedChangeListener { _, isChecked ->
             Prefs.setAutoMuteEnabled(this, isChecked)
+        }
+
+        switchAutoNext.setOnCheckedChangeListener { _, isChecked ->
+            Prefs.setAutoNextEnabled(this, isChecked)
+        }
+
+        findViewById<Button>(R.id.btnSleep30).setOnClickListener { startSleepTimer(30) }
+        findViewById<Button>(R.id.btnSleep60).setOnClickListener { startSleepTimer(60) }
+        findViewById<Button>(R.id.btnSleep120).setOnClickListener { startSleepTimer(120) }
+
+        findViewById<Button>(R.id.btnStartSleep).setOnClickListener {
+            val raw = etCustomMinutes.text?.toString()?.trim().orEmpty()
+            val minutes = raw.toIntOrNull()
+            if (minutes == null || minutes <= 0) {
+                Toast.makeText(this, "Vui lòng nhập số phút hợp lệ (> 0)", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            startSleepTimer(minutes)
+        }
+
+        findViewById<Button>(R.id.btnCancelSleep).setOnClickListener {
+            SleepTimerManager.cancelTimer(this)
+            updateSleepStatus()
+            Toast.makeText(this, "Đã hủy hẹn giờ ngủ", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btnOpenAccessibility).setOnClickListener {
@@ -56,14 +101,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startSleepTimer(minutes: Int) {
+        SleepTimerManager.startTimer(this, minutes)
+        updateSleepStatus()
+        Toast.makeText(this, "Đã hẹn giờ ngủ sau $minutes phút", Toast.LENGTH_SHORT).show()
+    }
+
     override fun onResume() {
         super.onResume()
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         updateSkippedCount()
         updateServiceStatus()
+        uiHandler.removeCallbacks(countdownRunnable)
+        uiHandler.post(countdownRunnable)
     }
 
     override fun onPause() {
+        uiHandler.removeCallbacks(countdownRunnable)
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onPause()
     }
@@ -71,6 +125,26 @@ class MainActivity : AppCompatActivity() {
     private fun updateSkippedCount() {
         val count = Prefs.getSkippedCount(this)
         tvSkippedCount.text = "Tổng số quảng cáo đã bỏ qua: $count"
+    }
+
+    private fun updateSleepStatus() {
+        val endTime = Prefs.getSleepEndTime(this)
+        val remainingMs = endTime - System.currentTimeMillis()
+        if (endTime <= 0L || remainingMs <= 0L) {
+            tvSleepStatus.text = "Hẹn giờ ngủ: Chưa bật"
+            return
+        }
+        val totalSeconds = remainingMs / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        tvSleepStatus.text = String.format(
+            Locale.getDefault(),
+            "Hẹn giờ ngủ còn: %02d:%02d:%02d",
+            hours,
+            minutes,
+            seconds
+        )
     }
 
     private fun updateServiceStatus() {

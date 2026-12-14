@@ -31,50 +31,139 @@
             android:id="@+id/tvSkippedCount"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:background="#EEEEEE"
-            android:padding="16dp"
+            android:padding="14dp"
             android:text="Tổng số quảng cáo đã bỏ qua: 0"
-            android:textSize="18sp"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSleepStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="#E8F0FE"
+            android:padding="14dp"
+            android:text="Hẹn giờ ngủ: Chưa bật"
+            android:textSize="16sp"
             android:textStyle="bold" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchAutoSkip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="16dp"
             android:minHeight="48dp"
-            android:text="Bật tự động bỏ qua quảng cáo"
+            android:text="Tự động bỏ qua quảng cáo"
             android:textSize="16sp" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchAutoMute"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:minHeight="48dp"
             android:text="Tự tắt tiếng khi quảng cáo chạy"
             android:textSize="16sp" />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchAutoNext"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:text="Hết video tự chuyển bài (Auto Next)"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="Hẹn giờ ngủ &amp; khóa màn hình"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSleep30"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="30 phút" />
+
+            <Button
+                android:id="@+id/btnSleep60"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="1 giờ" />
+
+            <Button
+                android:id="@+id/btnSleep120"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="2 giờ" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/etCustomMinutes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Nhập số phút tùy chỉnh (ví dụ: 45)"
+            android:inputType="number"
+            android:minHeight="48dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnStartSleep"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Bắt đầu hẹn giờ" />
+
+            <Button
+                android:id="@+id/btnCancelSleep"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Hủy hẹn giờ" />
+        </LinearLayout>
 
         <Button
             android:id="@+id/btnOpenAccessibility"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="20dp"
             android:text="1. Mở cài đặt Hỗ trợ tiếp cận" />
 
         <Button
             android:id="@+id/btnOpenAppDetails"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:text="2. Mở chi tiết ứng dụng (Xiaomi 11T)" />
 
         <TextView
             android:id="@+id/tvXiaomiGuide"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="18dp"
             android:lineSpacingExtra="4dp"
             android:text="Hướng dẫn nhanh cho Xiaomi 11T (MIUI / HyperOS):\n• Nhấn nút (2) → Chọn Tự khởi chạy (Autostart) → Bật.\n• Trong Pin / Tiết kiệm pin → Chọn Không hạn chế.\n• Nếu Android 13/14 khóa quyền Hỗ trợ tiếp cận: vào nút (2) → Bấm menu 3 chấm góc trên phải → Cho phép cài đặt bị hạn chế, sau đó quay lại nút (1) để bật YT Ad Skipper."
             android:textSize="14sp" />
