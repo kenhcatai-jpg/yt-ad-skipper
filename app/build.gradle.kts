@@ -11,8 +11,22 @@ android {
         applicationId = "com.example.ytadskipper"
         minSdk = 28
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val customPath = System.getenv("SIGNING_KEYSTORE_PATH")
+            val ksFile = if (!customPath.isNullOrBlank()) file(customPath) else file("ytadskipper-debug.p12")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storeType = "PKCS12"
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "ytadskipper"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "android"
+            }
+        }
     }
 
     buildTypes {

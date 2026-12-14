@@ -35,6 +35,7 @@
             android:background="#EEEEEE"
             android:padding="14dp"
             android:text="Tổng số quảng cáo đã bỏ qua: 0"
+            android:textColor="#111111"
             android:textSize="17sp"
             android:textStyle="bold" />
 
@@ -46,6 +47,7 @@
             android:background="#E8F0FE"
             android:padding="14dp"
             android:text="Hẹn giờ ngủ: Chưa bật"
+            android:textColor="#111111"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -158,6 +160,34 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:text="2. Mở chi tiết ứng dụng (Xiaomi 11T)" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="Debug nhanh"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvLastYtEvent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Sự kiện YouTube gần nhất: Chưa có"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tvDebugLogs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="#F5F5F5"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:text="(Chưa có log)"
+            android:textColor="#111111"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/tvXiaomiGuide"

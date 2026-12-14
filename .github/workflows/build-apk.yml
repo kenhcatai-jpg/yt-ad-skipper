@@ -28,7 +28,20 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Decode custom signing keystore if secret is set
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > app/custom-signing.p12
+            echo "SIGNING_KEYSTORE_PATH=custom-signing.p12" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK to YT-Ad-Skipper.apk
@@ -46,6 +59,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: YT Ad Skipper v1.1.0
+          tag_name: v1.2.0
+          name: YT Ad Skipper v1.2.0
           files: YT-Ad-Skipper.apk

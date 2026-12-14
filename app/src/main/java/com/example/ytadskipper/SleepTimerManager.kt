@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 
 object SleepTimerManager {
     const val ACTION_SLEEP_TIMER_FIRED = "com.example.ytadskipper.ACTION_SLEEP_TIMER_FIRED"
@@ -25,11 +26,35 @@ object SleepTimerManager {
         val endTime = System.currentTimeMillis() + minutes * 60_000L
         Prefs.setSleepEndTime(context, endTime)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-        alarmManager?.setAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            endTime,
-            buildPendingIntent(context)
-        )
+        val pendingIntent = buildPendingIntent(context)
+        if (alarmManager != null) {
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarmManager.canScheduleExactAlarms()
+            } else {
+                true
+            }
+            if (canExact) {
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        endTime,
+                        pendingIntent
+                    )
+                } catch (_: SecurityException) {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        endTime,
+                        pendingIntent
+                    )
+                }
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    endTime,
+                    pendingIntent
+                )
+            }
+        }
         YouTubeAdSkipperService.syncSleepTimerFromPrefs()
         return endTime
     }

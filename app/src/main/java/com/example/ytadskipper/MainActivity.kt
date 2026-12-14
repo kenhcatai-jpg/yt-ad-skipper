@@ -14,6 +14,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -21,6 +23,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvServiceStatus: TextView
     private lateinit var tvSkippedCount: TextView
     private lateinit var tvSleepStatus: TextView
+    private lateinit var tvLastYtEvent: TextView
+    private lateinit var tvDebugLogs: TextView
     private lateinit var switchAutoSkip: SwitchCompat
     private lateinit var switchAutoMute: SwitchCompat
     private lateinit var switchAutoNext: SwitchCompat
@@ -30,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private val countdownRunnable = object : Runnable {
         override fun run() {
             updateSleepStatus()
+            updateDebugSection()
             uiHandler.postDelayed(this, 1000L)
         }
     }
@@ -38,6 +43,7 @@ class MainActivity : AppCompatActivity() {
         when (key) {
             Prefs.KEY_SKIPPED_COUNT -> runOnUiThread { updateSkippedCount() }
             Prefs.KEY_SLEEP_END_TIME -> runOnUiThread { updateSleepStatus() }
+            Prefs.KEY_LAST_YT_EVENT_TIME, Prefs.KEY_DEBUG_LOGS -> runOnUiThread { updateDebugSection() }
         }
     }
 
@@ -48,6 +54,8 @@ class MainActivity : AppCompatActivity() {
         tvServiceStatus = findViewById(R.id.tvServiceStatus)
         tvSkippedCount = findViewById(R.id.tvSkippedCount)
         tvSleepStatus = findViewById(R.id.tvSleepStatus)
+        tvLastYtEvent = findViewById(R.id.tvLastYtEvent)
+        tvDebugLogs = findViewById(R.id.tvDebugLogs)
         switchAutoSkip = findViewById(R.id.switchAutoSkip)
         switchAutoMute = findViewById(R.id.switchAutoMute)
         switchAutoNext = findViewById(R.id.switchAutoNext)
@@ -112,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         updateSkippedCount()
         updateServiceStatus()
+        updateDebugSection()
         uiHandler.removeCallbacks(countdownRunnable)
         uiHandler.post(countdownRunnable)
     }
@@ -145,6 +154,19 @@ class MainActivity : AppCompatActivity() {
             minutes,
             seconds
         )
+    }
+
+    private fun updateDebugSection() {
+        val lastYt = Prefs.getLastYtEventTime(this)
+        if (lastYt <= 0L) {
+            tvLastYtEvent.text = "Sự kiện YouTube gần nhất: Chưa nhận được"
+        } else {
+            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastYt))
+            val agoSec = ((System.currentTimeMillis() - lastYt) / 1000L).coerceAtLeast(0L)
+            tvLastYtEvent.text = "Sự kiện YouTube gần nhất: $timeStr (${agoSec}s trước)"
+        }
+        val logs = Prefs.getDebugLogs(this)
+        tvDebugLogs.text = if (logs.isBlank()) "(Chưa có log)" else logs
     }
 
     private fun updateServiceStatus() {
