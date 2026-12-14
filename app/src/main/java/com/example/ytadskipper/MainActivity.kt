@@ -1,12 +1,16 @@
 package com.example.ytadskipper
 
+import android.app.AlarmManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
@@ -23,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvServiceStatus: TextView
     private lateinit var tvSkippedCount: TextView
     private lateinit var tvSleepStatus: TextView
+    private lateinit var tvHealthStatus: TextView
     private lateinit var tvLastYtEvent: TextView
     private lateinit var tvDebugLogs: TextView
     private lateinit var switchAutoSkip: SwitchCompat
@@ -54,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         tvServiceStatus = findViewById(R.id.tvServiceStatus)
         tvSkippedCount = findViewById(R.id.tvSkippedCount)
         tvSleepStatus = findViewById(R.id.tvSleepStatus)
+        tvHealthStatus = findViewById(R.id.tvHealthStatus)
         tvLastYtEvent = findViewById(R.id.tvLastYtEvent)
         tvDebugLogs = findViewById(R.id.tvDebugLogs)
         switchAutoSkip = findViewById(R.id.switchAutoSkip)
@@ -106,6 +112,11 @@ class MainActivity : AppCompatActivity() {
                 data = Uri.parse("package:$packageName")
             }
             startActivity(intent)
+        }
+
+        findViewById<Button>(R.id.btnClearLogs).setOnClickListener {
+            Prefs.clearDebugLogs(this)
+            updateDebugSection()
         }
     }
 
@@ -167,6 +178,19 @@ class MainActivity : AppCompatActivity() {
         }
         val logs = Prefs.getDebugLogs(this)
         tvDebugLogs.text = if (logs.isBlank()) "(Chưa có log)" else logs
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val exactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am?.canScheduleExactAlarms() == true
+        } else {
+            true
+        }
+        val batteryLabel = if (batteryOk) "Không hạn chế ✓" else "Đang hạn chế ⚠"
+        val alarmLabel = if (exactAlarmOk) "Exact Alarm ✓" else "Dự phòng"
+        val engineMode = YouTubeAdSkipperService.currentModeLabel
+        tvHealthStatus.text = "Pin: $batteryLabel  |  Hẹn giờ: $alarmLabel\nEngine: $engineMode"
     }
 
     private fun updateServiceStatus() {

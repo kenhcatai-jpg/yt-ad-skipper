@@ -76,6 +76,10 @@ object Prefs {
     fun getDebugLogs(context: Context): String =
         prefs(context).getString(KEY_DEBUG_LOGS, "").orEmpty()
 
+    fun clearDebugLogs(context: Context) {
+        prefs(context).edit().remove(KEY_DEBUG_LOGS).apply()
+    }
+
     @Synchronized
     fun appendDebugLog(context: Context, message: String) {
         val now = System.currentTimeMillis()
