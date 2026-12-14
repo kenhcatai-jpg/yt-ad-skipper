@@ -1,0 +1,38 @@
+package com.example.ytadskipper
+
+import android.content.Context
+import android.content.SharedPreferences
+
+object Prefs {
+    const val PREFS_NAME = "yt_ad_skipper_prefs"
+    const val KEY_AUTO_SKIP = "auto_skip_enabled"
+    const val KEY_AUTO_MUTE = "auto_mute_enabled"
+    const val KEY_SKIPPED_COUNT = "skipped_count"
+
+    fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isAutoSkipEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_SKIP, true)
+
+    fun setAutoSkipEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_SKIP, enabled).apply()
+    }
+
+    fun isAutoMuteEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_MUTE, true)
+
+    fun setAutoMuteEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_MUTE, enabled).apply()
+    }
+
+    fun getSkippedCount(context: Context): Int =
+        prefs(context).getInt(KEY_SKIPPED_COUNT, 0)
+
+    fun incrementSkippedCount(context: Context): Int {
+        val sp = prefs(context)
+        val next = sp.getInt(KEY_SKIPPED_COUNT, 0) + 1
+        sp.edit().putInt(KEY_SKIPPED_COUNT, next).apply()
+        return next
+    }
+}

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">YT Ad Skipper</string>
+    <string name="accessibility_service_description">Tự động bấm nút Bỏ qua quảng cáo và tắt tiếng trong lúc quảng cáo YouTube đang chạy.</string>
+</resources>
