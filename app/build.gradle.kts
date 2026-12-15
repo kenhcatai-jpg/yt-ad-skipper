@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.ytadskipper"
         minSdk = 28
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.3.4"
+        versionCode = 9
+        versionName = "2.0.0"
     }
 
     signingConfigs {

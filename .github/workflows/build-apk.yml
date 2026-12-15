@@ -59,6 +59,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.4
-          name: YT Ad Skipper v1.3.4
+          tag_name: v2.0.0
+          name: YT Ad Skipper v2.0.0
           files: YT-Ad-Skipper.apk

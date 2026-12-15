@@ -2,14 +2,18 @@ package com.example.ytadskipper
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.graphics.Path
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -17,6 +21,8 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 class YouTubeAdSkipperService : AccessibilityService() {
@@ -26,12 +32,12 @@ class YouTubeAdSkipperService : AccessibilityService() {
     @Volatile private var autoNextEnabled = false
     @Volatile private var isYouTubeForeground = false
     @Volatile private var isAdCurrentlyActive = false
+    @Volatile private var isDebouncedScanPending = false
 
     private var lastSkipClickTimeMs = 0L
     private var lastActionClickSkipTimeMs = 0L
     private var lastNextClickTimeMs = 0L
     private var lastYtTimestampSavedMs = 0L
-    private var lastScanElapsedMs = 0L
     private var cleanAdScansInRow = 0
     private var isMutedByService = false
     private var isPollingActive = false
@@ -40,6 +46,38 @@ class YouTubeAdSkipperService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sleepRunnable = Runnable { executeSleepAndLock() }
 
+    private val debouncedScanRunnable = Runnable {
+        isDebouncedScanPending = false
+        try {
+            performYouTubeScan()
+        } catch (t: Throwable) {
+            logError("scan", t)
+        }
+    }
+
+    private val pollRunnable: Runnable = object : Runnable {
+        override fun run() {
+            try {
+                if (!isYouTubeForeground || !isScreenInteractive()) {
+                    isPollingActive = false
+                    currentModeLabel = "Nghỉ (0% CPU)"
+                    return
+                }
+                performYouTubeScan()
+            } catch (t: Throwable) {
+                logError("poll", t)
+            }
+            if (isYouTubeForeground && isScreenInteractive()) {
+                val interval = if (isAdCurrentlyActive) POLL_AD_MS else POLL_IDLE_MS
+                currentModeLabel = if (isAdCurrentlyActive) "Quét nhanh (400ms - Có QC)" else "Chế độ tiết kiệm (1500ms)"
+                mainHandler.postDelayed(this, interval)
+            } else {
+                isPollingActive = false
+                currentModeLabel = "Nghỉ (0% CPU)"
+            }
+        }
+    }
+
     private fun isScreenInteractive(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         return pm?.isInteractive != false
@@ -47,53 +85,22 @@ class YouTubeAdSkipperService : AccessibilityService() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    stopPolling()
-                    unmuteIfMuted("Tắt màn hình → Bật tiếng")
-                    currentModeLabel = "Nghỉ (Màn hình tắt - 0% CPU)"
-                }
-                Intent.ACTION_SCREEN_ON -> {
-                    if (isYouTubeForeground) {
-                        scheduleNextPoll()
+            try {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        cancelPendingScans()
+                        unmuteIfMuted("Tắt màn hình → Bật tiếng")
+                        currentModeLabel = "Nghỉ (Màn hình tắt - 0% CPU)"
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        if (isYouTubeForeground) {
+                            scheduleNextPoll()
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                logError("screenReceiver", t)
             }
-        }
-    }
-
-    private val pollRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (!isYouTubeForeground || !isScreenInteractive()) {
-                isPollingActive = false
-                currentModeLabel = "Nghỉ (0% CPU)"
-                return
-            }
-            val roots = getYouTubeRoots()
-            if (roots.isNotEmpty()) {
-                try {
-                    scanAllYouTubeRoots(roots)
-                } catch (_: Exception) {
-                    // Ignore transient stale node exceptions
-                }
-            } else {
-                val activePkg = try {
-                    rootInActiveWindow?.packageName?.toString()
-                } catch (_: Exception) {
-                    null
-                }
-                if (activePkg != null && activePkg != YOUTUBE_PACKAGE && activePkg != "com.android.systemui") {
-                    isYouTubeForeground = false
-                    isAdCurrentlyActive = false
-                    isPollingActive = false
-                    unmuteIfMuted("Rời YouTube → Bật tiếng")
-                    currentModeLabel = "Nghỉ (0% CPU)"
-                    return
-                }
-            }
-            val interval = if (isAdCurrentlyActive) POLL_AD_MS else POLL_IDLE_MS
-            currentModeLabel = if (isAdCurrentlyActive) "Quét nhanh (200ms - Có QC)" else "Chế độ tiết kiệm (1200ms)"
-            mainHandler.postDelayed(this, interval)
         }
     }
 
@@ -110,53 +117,96 @@ class YouTubeAdSkipperService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
-        super.onServiceConnected()
-        instance = this
-        autoSkipEnabled = Prefs.isAutoSkipEnabled(this)
-        autoMuteEnabled = Prefs.isAutoMuteEnabled(this)
-        autoNextEnabled = Prefs.isAutoNextEnabled(this)
+        try {
+            super.onServiceConnected()
+            instance = this
+            autoSkipEnabled = Prefs.isAutoSkipEnabled(this)
+            autoMuteEnabled = Prefs.isAutoMuteEnabled(this)
+            autoNextEnabled = Prefs.isAutoNextEnabled(this)
 
-        Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
+            startForegroundProtection()
+
+            Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+
+            Prefs.appendDebugLog(this, "Service v2.0.0 đã kết nối (Foreground)")
+            currentModeLabel = "Sẵn sàng (0% CPU)"
+            scheduleLocalSleepHandler()
+        } catch (t: Throwable) {
+            logError("onServiceConnected", t)
         }
-        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    }
 
-        Prefs.appendDebugLog(this, "Service v1.3.4 đã kết nối")
-        currentModeLabel = "Sẵn sàng (0% CPU)"
-        scheduleLocalSleepHandler()
+    private fun startForegroundProtection() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (nm != null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "YT Ad Skipper",
+                        NotificationManager.IMPORTANCE_MIN
+                    ).apply {
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                        enableLights(false)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("YT Ad Skipper đang hoạt động")
+                .setContentText("Tự động bỏ qua quảng cáo YouTube")
+                .setOngoing(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build()
+
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, FOREGROUND_NOTIF_ID, notification, fgsType)
+        } catch (t: Throwable) {
+            logError("FGS", t)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val roots = getYouTubeRoots()
-        val pkg = event?.packageName?.toString() ?: roots.firstOrNull()?.packageName?.toString()
-
-        if (pkg == YOUTUBE_PACKAGE || roots.isNotEmpty()) {
-            isYouTubeForeground = true
-            val nowWall = System.currentTimeMillis()
-            if (nowWall - lastYtTimestampSavedMs >= 1500L) {
-                lastYtTimestampSavedMs = nowWall
-                Prefs.setLastYtEventTime(this, nowWall)
-            }
-            if (!isPollingActive) {
-                scheduleNextPoll()
-            }
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val minGap = if (isAdCurrentlyActive) EVENT_THROTTLE_AD_MS else EVENT_THROTTLE_IDLE_MS
-            if (roots.isNotEmpty() && nowElapsed - lastScanElapsedMs >= minGap) {
-                try {
-                    scanAllYouTubeRoots(roots)
-                } catch (_: Exception) {
-                    // Ignore transient stale node exceptions
+        try {
+            val pkg = event?.packageName?.toString() ?: return
+            if (pkg == YOUTUBE_PACKAGE) {
+                isYouTubeForeground = true
+                val nowWall = System.currentTimeMillis()
+                if (nowWall - lastYtTimestampSavedMs >= 2000L) {
+                    lastYtTimestampSavedMs = nowWall
+                    Prefs.setLastYtEventTime(this, nowWall)
                 }
+                if (!isDebouncedScanPending) {
+                    isDebouncedScanPending = true
+                    mainHandler.postDelayed(debouncedScanRunnable, DEBOUNCE_SCAN_MS)
+                }
+                if (!isPollingActive) {
+                    scheduleNextPoll()
+                }
+            } else if (pkg != "com.android.systemui") {
+                isYouTubeForeground = false
+                isAdCurrentlyActive = false
+                cancelPendingScans()
+                unmuteIfMuted("Rời YouTube ($pkg) → Bật tiếng")
+                currentModeLabel = "Nghỉ (0% CPU)"
             }
-        } else if (pkg != null && pkg != "com.android.systemui") {
-            isYouTubeForeground = false
-            isAdCurrentlyActive = false
-            stopPolling()
-            unmuteIfMuted("Rời YouTube ($pkg) → Bật tiếng")
-            currentModeLabel = "Nghỉ (0% CPU)"
+        } catch (t: Throwable) {
+            logError("onEvent", t)
         }
     }
 
@@ -165,7 +215,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
         isPollingActive = true
         mainHandler.removeCallbacks(pollRunnable)
         val interval = if (isAdCurrentlyActive) POLL_AD_MS else POLL_IDLE_MS
-        currentModeLabel = if (isAdCurrentlyActive) "Quét nhanh (200ms - Có QC)" else "Chế độ tiết kiệm (1200ms)"
+        currentModeLabel = if (isAdCurrentlyActive) "Quét nhanh (400ms - Có QC)" else "Chế độ tiết kiệm (1500ms)"
         mainHandler.postDelayed(pollRunnable, interval)
     }
 
@@ -174,70 +224,36 @@ class YouTubeAdSkipperService : AccessibilityService() {
         mainHandler.removeCallbacks(pollRunnable)
     }
 
-    private fun getYouTubeRoots(): List<AccessibilityNodeInfo> {
-        val roots = ArrayList<AccessibilityNodeInfo>(3)
-        try {
-            val active = rootInActiveWindow
-            if (active != null && active.packageName?.toString() == YOUTUBE_PACKAGE) {
-                roots.add(active)
-            }
-        } catch (_: Exception) {
-        }
-        try {
-            val winList = this.windows
-            if (winList != null) {
-                for (w in winList) {
-                    val wRoot = w.root ?: continue
-                    if (wRoot.packageName?.toString() == YOUTUBE_PACKAGE && roots.none { it == wRoot }) {
-                        roots.add(wRoot)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return roots
+    private fun cancelPendingScans() {
+        isDebouncedScanPending = false
+        mainHandler.removeCallbacks(debouncedScanRunnable)
+        stopPolling()
     }
 
-    private fun scanAllYouTubeRoots(roots: List<AccessibilityNodeInfo>) {
-        lastScanElapsedMs = SystemClock.elapsedRealtime()
-        var anyAdPlaying = false
-        for (root in roots) {
-            val result = scanYouTubeRootSinglePass(root)
-            if (result == ScanResult.SKIPPED) {
-                return
+    private fun performYouTubeScan() {
+        if (!isYouTubeForeground || !isScreenInteractive()) return
+        val root = rootInActiveWindow ?: return
+        val rootPkg = root.packageName?.toString()
+        if (rootPkg != null && rootPkg != YOUTUBE_PACKAGE) {
+            if (rootPkg != "com.android.systemui") {
+                isYouTubeForeground = false
+                isAdCurrentlyActive = false
+                cancelPendingScans()
+                unmuteIfMuted("Rời YouTube → Bật tiếng")
+                currentModeLabel = "Nghỉ (0% CPU)"
             }
-            if (result == ScanResult.AD_PLAYING) {
-                anyAdPlaying = true
-            }
+            return
         }
-        isAdCurrentlyActive = anyAdPlaying
-        if (autoMuteEnabled) {
-            if (anyAdPlaying) {
-                cleanAdScansInRow = 0
-                muteIfNeeded()
-            } else if (isMutedByService) {
-                cleanAdScansInRow++
-                if (cleanAdScansInRow >= 2) {
-                    unmuteIfMuted("Hết quảng cáo → Bật tiếng")
-                }
-            }
-        } else {
-            unmuteIfMuted("Tắt Auto-Mute → Bật tiếng")
-        }
-    }
 
-    private enum class ScanResult { NONE, AD_PLAYING, SKIPPED }
-
-    private fun scanYouTubeRootSinglePass(root: AccessibilityNodeInfo): ScanResult {
-        lastScanElapsedMs = SystemClock.elapsedRealtime()
         val dm = resources.displayMetrics
         val isLandscape = dm.widthPixels > dm.heightPixels
         val maxSkipTop = (dm.heightPixels * 0.95f).toInt()
         val maxSkipWidth = (dm.widthPixels * 0.65f).toInt()
         val maxAdTop = if (isLandscape) dm.heightPixels else (dm.heightPixels * 0.40f).toInt()
+        val canSkipNow = autoSkipEnabled && (SystemClock.elapsedRealtime() - lastSkipClickTimeMs >= SKIP_DEBOUNCE_MS)
 
-        // Fast pre-BFS text lookup (not limited by MAX_NODES_PER_PASS)
-        if (autoSkipEnabled && SystemClock.elapsedRealtime() - lastSkipClickTimeMs >= SKIP_DEBOUNCE_MS) {
+        // Step A: Native fast skip by text
+        if (canSkipNow) {
             for (query in listOf("Bỏ qua", "Skip")) {
                 val nodes = root.findAccessibilityNodeInfosByText(query).orEmpty()
                 for (node in nodes) {
@@ -252,127 +268,171 @@ class YouTubeAdSkipperService : AccessibilityService() {
                     node.getBoundsInScreen(reusableRect)
                     if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop && reusableRect.width() in 1 until maxSkipWidth) {
                         if (clickOrTapNode(node, "fastText", isSkipAction = true)) {
-                            lastSkipClickTimeMs = SystemClock.elapsedRealtime()
-                            Prefs.incrementSkippedCount(this)
-                            isAdCurrentlyActive = false
-                            cleanAdScansInRow = 0
-                            unmuteIfMuted("Đã skip → Bật tiếng")
-                            return ScanResult.SKIPPED
+                            onSkipSucceeded()
+                            return
                         }
                     }
                 }
             }
         }
 
-        var skipCandidate: AccessibilityNodeInfo? = null
-        var skipSource = ""
-        var strongAdDetected = false
-        var weakAdDetected = false
-        var playerVisible = false
-        var replayVisible = false
-        var nextCandidate: AccessibilityNodeInfo? = null
+        // Step B: Native fast skip by viewId
+        if (canSkipNow) {
+            for (shortId in SKIP_VIEW_IDS) {
+                val nodes = root.findAccessibilityNodeInfosByViewId("$YOUTUBE_PACKAGE:id/$shortId").orEmpty()
+                for (node in nodes) {
+                    if (!node.isVisibleToUser) continue
+                    if (!hasValidSkipText(node)) continue
+                    node.getBoundsInScreen(reusableRect)
+                    if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop) {
+                        if (clickOrTapNode(node, "viewId", isSkipAction = true)) {
+                            onSkipSucceeded()
+                            return
+                        }
+                    }
+                }
+            }
+        }
 
-        val queue = ArrayDeque<AccessibilityNodeInfo>(64)
+        // Step C: Native fast ad detection for Auto-Mute
+        var adDetected = false
+        if (autoMuteEnabled) {
+            adDetected = detectAdNative(root, isLandscape, maxAdTop)
+        }
+
+        // Step D: Lightweight 150-node fallback skip scan ONLY when an ad is active
+        if (canSkipNow && (adDetected || isAdCurrentlyActive)) {
+            if (fallbackLithoSkipScan(root, maxSkipTop, maxSkipWidth)) {
+                onSkipSucceeded()
+                return
+            }
+        }
+
+        // Step E: Update mute state
+        isAdCurrentlyActive = adDetected
+        if (autoMuteEnabled) {
+            if (adDetected) {
+                cleanAdScansInRow = 0
+                muteIfNeeded()
+            } else if (isMutedByService) {
+                cleanAdScansInRow++
+                if (cleanAdScansInRow >= 2) {
+                    unmuteIfMuted("Hết quảng cáo → Bật tiếng")
+                }
+            }
+        } else {
+            unmuteIfMuted("Tắt Auto-Mute → Bật tiếng")
+        }
+
+        // Step F: Native fast Auto-Next
+        if (autoNextEnabled && !adDetected && SystemClock.elapsedRealtime() - lastNextClickTimeMs >= NEXT_DEBOUNCE_MS) {
+            val replayNodes = root.findAccessibilityNodeInfosByViewId("$YOUTUBE_PACKAGE:id/$REPLAY_SHORT_ID").orEmpty()
+            val replayVisible = replayNodes.any { node ->
+                if (!node.isVisibleToUser) return@any false
+                val d = node.contentDescription?.toString().orEmpty()
+                d.contains("Replay", ignoreCase = true) || d.contains("Phát lại", ignoreCase = true)
+            }
+            if (replayVisible) {
+                val nextNodes = root.findAccessibilityNodeInfosByViewId("$YOUTUBE_PACKAGE:id/$NEXT_SHORT_ID").orEmpty()
+                val nextNode = nextNodes.firstOrNull { it.isVisibleToUser }
+                if (nextNode != null && clickOrTapNode(nextNode, "AutoNext", isSkipAction = false)) {
+                    lastNextClickTimeMs = SystemClock.elapsedRealtime()
+                }
+            }
+        }
+    }
+
+    private fun onSkipSucceeded() {
+        lastSkipClickTimeMs = SystemClock.elapsedRealtime()
+        Prefs.incrementSkippedCount(this)
+        isAdCurrentlyActive = false
+        cleanAdScansInRow = 0
+        unmuteIfMuted("Đã skip → Bật tiếng")
+    }
+
+    private fun detectAdNative(root: AccessibilityNodeInfo, isLandscape: Boolean, maxAdTop: Int): Boolean {
+        for (shortId in AD_INDICATOR_IDS) {
+            val nodes = root.findAccessibilityNodeInfosByViewId("$YOUTUBE_PACKAGE:id/$shortId").orEmpty()
+            for (node in nodes) {
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(reusableRect)
+                if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
+                    return true
+                }
+            }
+        }
+
+        for (phrase in STRONG_AD_TEXTS) {
+            val nodes = root.findAccessibilityNodeInfosByText(phrase).orEmpty()
+            for (node in nodes) {
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(reusableRect)
+                if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
+                    return true
+                }
+            }
+        }
+
+        for (phrase in WEAK_AD_TEXTS) {
+            val nodes = root.findAccessibilityNodeInfosByText(phrase).orEmpty()
+            for (node in nodes) {
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(reusableRect)
+                if (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop) {
+                    if (isPlayerVisibleNative(root)) {
+                        return true
+                    }
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun isPlayerVisibleNative(root: AccessibilityNodeInfo): Boolean {
+        for (shortId in PLAYER_PRESENCE_IDS) {
+            val nodes = root.findAccessibilityNodeInfosByViewId("$YOUTUBE_PACKAGE:id/$shortId").orEmpty()
+            if (nodes.any { it.isVisibleToUser }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun fallbackLithoSkipScan(root: AccessibilityNodeInfo, maxSkipTop: Int, maxSkipWidth: Int): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>(32)
         queue.addLast(root)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < MAX_NODES_PER_PASS) {
+        while (queue.isNotEmpty() && visited < MAX_FALLBACK_NODES) {
             val node = queue.removeFirst()
             visited++
 
             if (node.isVisibleToUser) {
-                val fullId = node.viewIdResourceName
-                val shortId = fullId?.substringAfter(":id/", "") ?: ""
-
-                if (shortId.isNotEmpty()) {
-                    if (shortId in PLAYER_PRESENCE_IDS) {
-                        playerVisible = true
-                    }
-                    if (shortId in AD_INDICATOR_IDS) {
-                        node.getBoundsInScreen(reusableRect)
-                        if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
-                            strongAdDetected = true
-                        }
-                    }
-                    if (autoSkipEnabled && skipCandidate == null && shortId in SKIP_VIEW_IDS) {
-                        if (hasValidSkipText(node)) {
-                            node.getBoundsInScreen(reusableRect)
-                            if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop) {
-                                skipCandidate = node
-                                skipSource = "viewId"
-                            }
-                        }
-                    }
-                    if (autoNextEnabled) {
-                        if (shortId == REPLAY_SHORT_ID) {
-                            val d = node.contentDescription?.toString().orEmpty()
-                            if (d.contains("Replay", ignoreCase = true) || d.contains("Phát lại", ignoreCase = true)) {
-                                replayVisible = true
-                            }
-                        } else if (nextCandidate == null && shortId == NEXT_SHORT_ID) {
-                            nextCandidate = node
-                        }
-                    }
-                }
-
                 val t = node.text?.toString()?.trim().orEmpty()
                 val d = node.contentDescription?.toString()?.trim().orEmpty()
-
-                if (t.isNotEmpty() || d.isNotEmpty()) {
-                    if (autoSkipEnabled && skipCandidate == null && !isCountdownText(t, d)) {
-                        val exactSkip = SKIP_PHRASES.any {
-                            t.equals(it, ignoreCase = true) || d.equals(it, ignoreCase = true)
-                        }
-                        val safeContainsSkip = (t.length <= 28 && (
-                            t.contains("bỏ qua quảng cáo", ignoreCase = true) ||
-                                t.contains("skip ad", ignoreCase = true) ||
-                                t.contains("skip ads", ignoreCase = true)
-                            )) || (d.length <= 28 && (
-                            d.contains("bỏ qua quảng cáo", ignoreCase = true) ||
-                                d.contains("skip ad", ignoreCase = true) ||
-                                d.contains("skip ads", ignoreCase = true)
-                            ))
-                        if (exactSkip || safeContainsSkip) {
-                            node.getBoundsInScreen(reusableRect)
-                            if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop && reusableRect.width() in 1 until maxSkipWidth) {
-                                skipCandidate = node
-                                skipSource = if (exactSkip) "text" else "Litho"
+                if ((t.isNotEmpty() || d.isNotEmpty()) && !isCountdownText(t, d)) {
+                    val exactSkip = SKIP_PHRASES.any {
+                        t.equals(it, ignoreCase = true) || d.equals(it, ignoreCase = true)
+                    }
+                    val safeContainsSkip = (t.length <= 28 && (
+                        t.contains("bỏ qua quảng cáo", ignoreCase = true) ||
+                            t.contains("skip ad", ignoreCase = true) ||
+                            t.contains("skip ads", ignoreCase = true)
+                        )) || (d.length <= 28 && (
+                        d.contains("bỏ qua quảng cáo", ignoreCase = true) ||
+                            d.contains("skip ad", ignoreCase = true) ||
+                            d.contains("skip ads", ignoreCase = true)
+                        ))
+                    if (exactSkip || safeContainsSkip) {
+                        node.getBoundsInScreen(reusableRect)
+                        if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop && reusableRect.width() in 1 until maxSkipWidth) {
+                            val source = if (exactSkip) "fallbackText" else "Litho"
+                            if (clickOrTapNode(node, source, isSkipAction = true)) {
+                                return true
                             }
                         }
                     }
-
-                    if (autoMuteEnabled && !strongAdDetected) {
-                        if (STRONG_AD_TEXTS.any { t.contains(it, ignoreCase = true) || d.contains(it, ignoreCase = true) }) {
-                            node.getBoundsInScreen(reusableRect)
-                            if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
-                                strongAdDetected = true
-                            }
-                        } else if (!weakAdDetected && WEAK_AD_TEXTS.any { t.contains(it, ignoreCase = true) || d.contains(it, ignoreCase = true) }) {
-                            node.getBoundsInScreen(reusableRect)
-                            if (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop) {
-                                weakAdDetected = true
-                            }
-                        }
-                    }
-
-                    if (autoNextEnabled && nextCandidate == null && d.isNotEmpty()) {
-                        if (d.contains("Next video", ignoreCase = true) || d.contains("Video tiếp theo", ignoreCase = true)) {
-                            nextCandidate = node
-                        }
-                    }
-                }
-
-                // Early exit if we already found a valid skip button and debounce allows clicking
-                if (skipCandidate != null && SystemClock.elapsedRealtime() - lastSkipClickTimeMs >= SKIP_DEBOUNCE_MS) {
-                    if (clickOrTapNode(skipCandidate, skipSource, isSkipAction = true)) {
-                        lastSkipClickTimeMs = SystemClock.elapsedRealtime()
-                        Prefs.incrementSkippedCount(this)
-                        isAdCurrentlyActive = false
-                        cleanAdScansInRow = 0
-                        unmuteIfMuted("Đã skip → Bật tiếng")
-                        return ScanResult.SKIPPED
-                    }
-                    skipCandidate = null
                 }
             }
 
@@ -382,18 +442,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
                 if (child != null) queue.addLast(child)
             }
         }
-
-        val adPlaying = strongAdDetected || (weakAdDetected && playerVisible)
-
-        if (autoNextEnabled && replayVisible && nextCandidate != null) {
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastNextClickTimeMs >= NEXT_DEBOUNCE_MS) {
-                if (clickOrTapNode(nextCandidate, "AutoNext", isSkipAction = false)) {
-                    lastNextClickTimeMs = now
-                }
-            }
-        }
-        return if (adPlaying) ScanResult.AD_PLAYING else ScanResult.NONE
+        return false
     }
 
     private fun hasValidSkipText(node: AccessibilityNodeInfo): Boolean {
@@ -544,8 +593,15 @@ class YouTubeAdSkipperService : AccessibilityService() {
         }, 500L)
     }
 
+    private fun logError(where: String, t: Throwable) {
+        try {
+            Prefs.appendDebugLog(this, "Lỗi [$where]: ${t.javaClass.simpleName}: ${t.message}")
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onInterrupt() {
-        stopPolling()
+        cancelPendingScans()
         unmuteIfMuted("Service bị ngắt → Bật tiếng")
         currentModeLabel = "Bị ngắt"
     }
@@ -561,29 +617,37 @@ class YouTubeAdSkipperService : AccessibilityService() {
     }
 
     private fun cleanupService(reason: String) {
-        stopPolling()
+        cancelPendingScans()
         unmuteIfMuted(reason)
         mainHandler.removeCallbacks(sleepRunnable)
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
+        }
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
         }
-        Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        try {
+            Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        } catch (_: Exception) {
+        }
         currentModeLabel = "Chưa kết nối"
         if (instance === this) instance = null
     }
 
     companion object {
         private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        private const val CHANNEL_ID = "yt_ad_skipper_bg"
+        private const val FOREGROUND_NOTIF_ID = 1001
         private const val REPLAY_SHORT_ID = "player_control_play_pause_replay_button"
         private const val NEXT_SHORT_ID = "player_control_next_button"
         private const val SKIP_DEBOUNCE_MS = 1000L
         private const val NEXT_DEBOUNCE_MS = 3000L
-        private const val EVENT_THROTTLE_AD_MS = 120L
-        private const val EVENT_THROTTLE_IDLE_MS = 200L
-        private const val POLL_AD_MS = 200L
-        private const val POLL_IDLE_MS = 1200L
-        private const val MAX_NODES_PER_PASS = 800
+        private const val DEBOUNCE_SCAN_MS = 350L
+        private const val POLL_AD_MS = 400L
+        private const val POLL_IDLE_MS = 1500L
+        private const val MAX_FALLBACK_NODES = 150
 
         private val SKIP_VIEW_IDS = setOf(
             "skip_ad_button",
