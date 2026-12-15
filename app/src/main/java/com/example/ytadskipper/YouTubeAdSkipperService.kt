@@ -123,7 +123,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
 
-        Prefs.appendDebugLog(this, "Service v1.3.3 đã kết nối")
+        Prefs.appendDebugLog(this, "Service v1.3.4 đã kết nối")
         currentModeLabel = "Sẵn sàng (0% CPU)"
         scheduleLocalSleepHandler()
     }
@@ -231,9 +231,38 @@ class YouTubeAdSkipperService : AccessibilityService() {
     private fun scanYouTubeRootSinglePass(root: AccessibilityNodeInfo): ScanResult {
         lastScanElapsedMs = SystemClock.elapsedRealtime()
         val dm = resources.displayMetrics
-        val maxSkipTop = (dm.heightPixels * 0.78f).toInt()
+        val isLandscape = dm.widthPixels > dm.heightPixels
+        val maxSkipTop = (dm.heightPixels * 0.95f).toInt()
         val maxSkipWidth = (dm.widthPixels * 0.65f).toInt()
-        val maxAdTop = (dm.heightPixels * 0.55f).toInt()
+        val maxAdTop = if (isLandscape) dm.heightPixels else (dm.heightPixels * 0.40f).toInt()
+
+        // Fast pre-BFS text lookup (not limited by MAX_NODES_PER_PASS)
+        if (autoSkipEnabled && SystemClock.elapsedRealtime() - lastSkipClickTimeMs >= SKIP_DEBOUNCE_MS) {
+            for (query in listOf("Bỏ qua", "Skip")) {
+                val nodes = root.findAccessibilityNodeInfosByText(query).orEmpty()
+                for (node in nodes) {
+                    if (!node.isVisibleToUser) continue
+                    val t = node.text?.toString()?.trim().orEmpty()
+                    val d = node.contentDescription?.toString()?.trim().orEmpty()
+                    if (isCountdownText(t, d)) continue
+                    val matchesExact = SKIP_PHRASES.any {
+                        t.equals(it, ignoreCase = true) || d.equals(it, ignoreCase = true)
+                    }
+                    if (!matchesExact) continue
+                    node.getBoundsInScreen(reusableRect)
+                    if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop && reusableRect.width() in 1 until maxSkipWidth) {
+                        if (clickOrTapNode(node, "fastText", isSkipAction = true)) {
+                            lastSkipClickTimeMs = SystemClock.elapsedRealtime()
+                            Prefs.incrementSkippedCount(this)
+                            isAdCurrentlyActive = false
+                            cleanAdScansInRow = 0
+                            unmuteIfMuted("Đã skip → Bật tiếng")
+                            return ScanResult.SKIPPED
+                        }
+                    }
+                }
+            }
+        }
 
         var skipCandidate: AccessibilityNodeInfo? = null
         var skipSource = ""
@@ -260,14 +289,18 @@ class YouTubeAdSkipperService : AccessibilityService() {
                         playerVisible = true
                     }
                     if (shortId in AD_INDICATOR_IDS) {
-                        strongAdDetected = true
+                        node.getBoundsInScreen(reusableRect)
+                        if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
+                            strongAdDetected = true
+                        }
                     }
                     if (autoSkipEnabled && skipCandidate == null && shortId in SKIP_VIEW_IDS) {
-                        val t = node.text?.toString()?.trim().orEmpty()
-                        val d = node.contentDescription?.toString()?.trim().orEmpty()
-                        if (!isCountdownText(t, d)) {
-                            skipCandidate = node
-                            skipSource = "viewId"
+                        if (hasValidSkipText(node)) {
+                            node.getBoundsInScreen(reusableRect)
+                            if (!reusableRect.isEmpty && reusableRect.top in 0 until maxSkipTop) {
+                                skipCandidate = node
+                                skipSource = "viewId"
+                            }
                         }
                     }
                     if (autoNextEnabled) {
@@ -310,7 +343,10 @@ class YouTubeAdSkipperService : AccessibilityService() {
 
                     if (autoMuteEnabled && !strongAdDetected) {
                         if (STRONG_AD_TEXTS.any { t.contains(it, ignoreCase = true) || d.contains(it, ignoreCase = true) }) {
-                            strongAdDetected = true
+                            node.getBoundsInScreen(reusableRect)
+                            if (isLandscape || (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop)) {
+                                strongAdDetected = true
+                            }
                         } else if (!weakAdDetected && WEAK_AD_TEXTS.any { t.contains(it, ignoreCase = true) || d.contains(it, ignoreCase = true) }) {
                             node.getBoundsInScreen(reusableRect)
                             if (!reusableRect.isEmpty && reusableRect.top in 0 until maxAdTop) {
@@ -358,6 +394,33 @@ class YouTubeAdSkipperService : AccessibilityService() {
             }
         }
         return if (adPlaying) ScanResult.AD_PLAYING else ScanResult.NONE
+    }
+
+    private fun hasValidSkipText(node: AccessibilityNodeInfo): Boolean {
+        val t = node.text?.toString()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.trim().orEmpty()
+        if (isCountdownText(t, d)) return false
+        var found = t.contains("Bỏ qua", ignoreCase = true) ||
+            d.contains("Bỏ qua", ignoreCase = true) ||
+            t.contains("Skip", ignoreCase = true) ||
+            d.contains("Skip", ignoreCase = true)
+        val count = node.childCount
+        for (i in 0 until count) {
+            val child = node.getChild(i) ?: continue
+            val ct = child.text?.toString()?.trim().orEmpty()
+            val cd = child.contentDescription?.toString()?.trim().orEmpty()
+            if (isCountdownText(ct, cd)) return false
+            if (!found && (
+                ct.contains("Bỏ qua", ignoreCase = true) ||
+                    cd.contains("Bỏ qua", ignoreCase = true) ||
+                    ct.contains("Skip", ignoreCase = true) ||
+                    cd.contains("Skip", ignoreCase = true)
+                )
+            ) {
+                found = true
+            }
+        }
+        return found
     }
 
     private fun isCountdownText(text: String, desc: String): Boolean {
@@ -525,7 +588,6 @@ class YouTubeAdSkipperService : AccessibilityService() {
         private val SKIP_VIEW_IDS = setOf(
             "skip_ad_button",
             "skip_ad_button_text",
-            "skip_ad_button_container",
             "modern_skip_ad_text",
             "modern_skip_ad_button"
         )
@@ -560,6 +622,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
         private val STRONG_AD_TEXTS = listOf(
             "Ad ·",
             "Truy cập trang web của nhà quảng cáo",
+            "Truy cập trang của nhà quảng cáo",
             "Visit advertiser"
         )
 
