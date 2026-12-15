@@ -29,6 +29,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
     @Volatile private var isAdCurrentlyActive = false
 
     private var lastSkipClickTimeMs = 0L
+    private var lastActionClickSkipTimeMs = 0L
     private var lastNextClickTimeMs = 0L
     private var lastYtTimestampSavedMs = 0L
     private var lastScanElapsedMs = 0L
@@ -66,27 +67,26 @@ class YouTubeAdSkipperService : AccessibilityService() {
                 currentModeLabel = "Nghỉ (0% CPU)"
                 return
             }
-            val root = try {
-                rootInActiveWindow
-            } catch (_: Exception) {
-                null
-            }
-            if (root != null) {
-                val pkg = root.packageName?.toString()
-                if (pkg != null && pkg != YOUTUBE_PACKAGE && pkg != "com.android.systemui") {
+            val roots = getYouTubeRoots()
+            if (roots.isNotEmpty()) {
+                try {
+                    scanAllYouTubeRoots(roots)
+                } catch (_: Exception) {
+                    // Ignore transient stale node exceptions
+                }
+            } else {
+                val activePkg = try {
+                    rootInActiveWindow?.packageName?.toString()
+                } catch (_: Exception) {
+                    null
+                }
+                if (activePkg != null && activePkg != YOUTUBE_PACKAGE && activePkg != "com.android.systemui") {
                     isYouTubeForeground = false
                     isAdCurrentlyActive = false
                     isPollingActive = false
                     unmuteIfMuted("Rời YouTube → Bật tiếng")
                     currentModeLabel = "Nghỉ (0% CPU)"
                     return
-                }
-                if (pkg == YOUTUBE_PACKAGE) {
-                    try {
-                        scanYouTubeRootSinglePass(root)
-                    } catch (_: Exception) {
-                        // Ignore transient stale node exceptions
-                    }
                 }
             }
             val interval = if (isAdCurrentlyActive) POLL_AD_MS else POLL_IDLE_MS
@@ -123,21 +123,17 @@ class YouTubeAdSkipperService : AccessibilityService() {
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        Prefs.appendDebugLog(this, "Service v1.3.0 đã kết nối (Single-Pass)")
+        Prefs.appendDebugLog(this, "Service v1.3.2 đã kết nối")
         currentModeLabel = "Sẵn sàng (0% CPU)"
         scheduleLocalSleepHandler()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isScreenOn) return
-        val root = try {
-            rootInActiveWindow
-        } catch (_: Exception) {
-            null
-        }
-        val pkg = event?.packageName?.toString() ?: root?.packageName?.toString()
+        val roots = getYouTubeRoots()
+        val pkg = event?.packageName?.toString() ?: roots.firstOrNull()?.packageName?.toString()
 
-        if (pkg == YOUTUBE_PACKAGE) {
+        if (pkg == YOUTUBE_PACKAGE || roots.isNotEmpty()) {
             isYouTubeForeground = true
             val nowWall = System.currentTimeMillis()
             if (nowWall - lastYtTimestampSavedMs >= 1500L) {
@@ -149,9 +145,9 @@ class YouTubeAdSkipperService : AccessibilityService() {
             }
             val nowElapsed = SystemClock.elapsedRealtime()
             val minGap = if (isAdCurrentlyActive) EVENT_THROTTLE_AD_MS else EVENT_THROTTLE_IDLE_MS
-            if (root != null && nowElapsed - lastScanElapsedMs >= minGap) {
+            if (roots.isNotEmpty() && nowElapsed - lastScanElapsedMs >= minGap) {
                 try {
-                    scanYouTubeRootSinglePass(root)
+                    scanAllYouTubeRoots(roots)
                 } catch (_: Exception) {
                     // Ignore transient stale node exceptions
                 }
@@ -179,7 +175,61 @@ class YouTubeAdSkipperService : AccessibilityService() {
         mainHandler.removeCallbacks(pollRunnable)
     }
 
-    private fun scanYouTubeRootSinglePass(root: AccessibilityNodeInfo) {
+    private fun getYouTubeRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>(3)
+        try {
+            val active = rootInActiveWindow
+            if (active != null && active.packageName?.toString() == YOUTUBE_PACKAGE) {
+                roots.add(active)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val winList = this.windows
+            if (winList != null) {
+                for (w in winList) {
+                    val wRoot = w.root ?: continue
+                    if (wRoot.packageName?.toString() == YOUTUBE_PACKAGE && roots.none { it == wRoot }) {
+                        roots.add(wRoot)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return roots
+    }
+
+    private fun scanAllYouTubeRoots(roots: List<AccessibilityNodeInfo>) {
+        lastScanElapsedMs = SystemClock.elapsedRealtime()
+        var anyAdPlaying = false
+        for (root in roots) {
+            val result = scanYouTubeRootSinglePass(root)
+            if (result == ScanResult.SKIPPED) {
+                return
+            }
+            if (result == ScanResult.AD_PLAYING) {
+                anyAdPlaying = true
+            }
+        }
+        isAdCurrentlyActive = anyAdPlaying
+        if (autoMuteEnabled) {
+            if (anyAdPlaying) {
+                cleanAdScansInRow = 0
+                muteIfNeeded()
+            } else if (isMutedByService) {
+                cleanAdScansInRow++
+                if (cleanAdScansInRow >= 2) {
+                    unmuteIfMuted("Hết quảng cáo → Bật tiếng")
+                }
+            }
+        } else {
+            unmuteIfMuted("Tắt Auto-Mute → Bật tiếng")
+        }
+    }
+
+    private enum class ScanResult { NONE, AD_PLAYING, SKIPPED }
+
+    private fun scanYouTubeRootSinglePass(root: AccessibilityNodeInfo): ScanResult {
         lastScanElapsedMs = SystemClock.elapsedRealtime()
         val dm = resources.displayMetrics
         val maxSkipTop = (dm.heightPixels * 0.78f).toInt()
@@ -279,13 +329,13 @@ class YouTubeAdSkipperService : AccessibilityService() {
 
                 // Early exit if we already found a valid skip button and debounce allows clicking
                 if (skipCandidate != null && SystemClock.elapsedRealtime() - lastSkipClickTimeMs >= SKIP_DEBOUNCE_MS) {
-                    if (clickOrTapNode(skipCandidate, skipSource)) {
+                    if (clickOrTapNode(skipCandidate, skipSource, isSkipAction = true)) {
                         lastSkipClickTimeMs = SystemClock.elapsedRealtime()
                         Prefs.incrementSkippedCount(this)
                         isAdCurrentlyActive = false
                         cleanAdScansInRow = 0
                         unmuteIfMuted("Đã skip → Bật tiếng")
-                        return
+                        return ScanResult.SKIPPED
                     }
                     skipCandidate = null
                 }
@@ -299,50 +349,62 @@ class YouTubeAdSkipperService : AccessibilityService() {
         }
 
         val adPlaying = strongAdDetected || (weakAdDetected && playerVisible)
-        isAdCurrentlyActive = adPlaying
-
-        if (autoMuteEnabled) {
-            if (adPlaying) {
-                cleanAdScansInRow = 0
-                muteIfNeeded()
-            } else if (isMutedByService) {
-                cleanAdScansInRow++
-                if (cleanAdScansInRow >= 2) {
-                    unmuteIfMuted("Hết quảng cáo → Bật tiếng")
-                }
-            }
-        } else {
-            unmuteIfMuted("Tắt Auto-Mute → Bật tiếng")
-        }
 
         if (autoNextEnabled && replayVisible && nextCandidate != null) {
             val now = SystemClock.elapsedRealtime()
             if (now - lastNextClickTimeMs >= NEXT_DEBOUNCE_MS) {
-                if (clickOrTapNode(nextCandidate, "AutoNext")) {
+                if (clickOrTapNode(nextCandidate, "AutoNext", isSkipAction = false)) {
                     lastNextClickTimeMs = now
                 }
             }
         }
+        return if (adPlaying) ScanResult.AD_PLAYING else ScanResult.NONE
     }
 
     private fun isCountdownText(text: String, desc: String): Boolean {
+        if (text.equals("Bỏ qua", ignoreCase = true) ||
+            text.equals("Skip", ignoreCase = true) ||
+            text.equals("Bỏ qua quảng cáo", ignoreCase = true) ||
+            text.equals("Skip ad", ignoreCase = true) ||
+            text.equals("Skip ads", ignoreCase = true)
+        ) {
+            return false
+        }
         if (text.isEmpty() && desc.isEmpty()) return false
-        for (c in text) if (c.isDigit()) return true
-        for (c in desc) if (c.isDigit()) return true
-        return text.contains("bỏ qua sau", ignoreCase = true) ||
+        val hasCountdownPhrase = text.contains("bỏ qua sau", ignoreCase = true) ||
             desc.contains("bỏ qua sau", ignoreCase = true) ||
             text.contains("skip in", ignoreCase = true) ||
             desc.contains("skip in", ignoreCase = true) ||
-            text.contains("skipping in", ignoreCase = true)
+            text.contains("skipping in", ignoreCase = true) ||
+            desc.contains("skipping in", ignoreCase = true) ||
+            text.contains("giây", ignoreCase = true) ||
+            desc.contains("giây", ignoreCase = true) ||
+            text.contains("seconds", ignoreCase = true) ||
+            desc.contains("seconds", ignoreCase = true) ||
+            text.contains("sec", ignoreCase = true) ||
+            desc.contains("sec", ignoreCase = true)
+        if (hasCountdownPhrase) return true
+
+        return text.isNotEmpty() &&
+            text.any { it.isDigit() } &&
+            text.all { it.isDigit() || it == ':' || it == ' ' || it == '.' || it == 's' || it == 'S' }
     }
 
-    private fun clickOrTapNode(startNode: AccessibilityNodeInfo, source: String): Boolean {
-        if (clickNodeOrParent(startNode)) {
+    private fun clickOrTapNode(startNode: AccessibilityNodeInfo, source: String, isSkipAction: Boolean = false): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val forceGesture = isSkipAction && lastActionClickSkipTimeMs > 0L && (now - lastActionClickSkipTimeMs) <= 3000L
+        if (!forceGesture && clickNodeOrParent(startNode)) {
+            if (isSkipAction) {
+                lastActionClickSkipTimeMs = now
+            }
             Prefs.appendDebugLog(this, "Đã bấm $source (ACTION_CLICK)")
             return true
         }
         startNode.getBoundsInScreen(reusableRect)
         if (!reusableRect.isEmpty && reusableRect.centerX() > 0 && reusableRect.centerY() > 0) {
+            if (isSkipAction) {
+                lastActionClickSkipTimeMs = 0L
+            }
             val cx = reusableRect.centerX().toFloat()
             val cy = reusableRect.centerY().toFloat()
             val path = Path().apply { moveTo(cx, cy) }
@@ -350,7 +412,8 @@ class YouTubeAdSkipperService : AccessibilityService() {
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    Prefs.appendDebugLog(this@YouTubeAdSkipperService, "Gesture OK ($source @${cx.toInt()},${cy.toInt()})")
+                    val tag = if (forceGesture) " (ép fallback)" else ""
+                    Prefs.appendDebugLog(this@YouTubeAdSkipperService, "Gesture$tag OK ($source @${cx.toInt()},${cy.toInt()})")
                 }
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     Prefs.appendDebugLog(this@YouTubeAdSkipperService, "Gesture bị hủy ($source)")
