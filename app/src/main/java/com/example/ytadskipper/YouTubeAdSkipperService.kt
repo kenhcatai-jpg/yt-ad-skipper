@@ -24,7 +24,6 @@ class YouTubeAdSkipperService : AccessibilityService() {
     @Volatile private var autoSkipEnabled = true
     @Volatile private var autoMuteEnabled = true
     @Volatile private var autoNextEnabled = false
-    @Volatile private var isScreenOn = true
     @Volatile private var isYouTubeForeground = false
     @Volatile private var isAdCurrentlyActive = false
 
@@ -41,17 +40,20 @@ class YouTubeAdSkipperService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sleepRunnable = Runnable { executeSleepAndLock() }
 
+    private fun isScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return pm?.isInteractive != false
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    isScreenOn = false
                     stopPolling()
                     unmuteIfMuted("Tắt màn hình → Bật tiếng")
                     currentModeLabel = "Nghỉ (Màn hình tắt - 0% CPU)"
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    isScreenOn = true
                     if (isYouTubeForeground) {
                         scheduleNextPoll()
                     }
@@ -62,7 +64,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
 
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
-            if (!isYouTubeForeground || !isScreenOn) {
+            if (!isYouTubeForeground || !isScreenInteractive()) {
                 isPollingActive = false
                 currentModeLabel = "Nghỉ (0% CPU)"
                 return
@@ -113,23 +115,20 @@ class YouTubeAdSkipperService : AccessibilityService() {
         autoSkipEnabled = Prefs.isAutoSkipEnabled(this)
         autoMuteEnabled = Prefs.isAutoMuteEnabled(this)
         autoNextEnabled = Prefs.isAutoNextEnabled(this)
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        isScreenOn = pm?.isInteractive ?: true
 
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         }
-        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
 
-        Prefs.appendDebugLog(this, "Service v1.3.2 đã kết nối")
+        Prefs.appendDebugLog(this, "Service v1.3.3 đã kết nối")
         currentModeLabel = "Sẵn sàng (0% CPU)"
         scheduleLocalSleepHandler()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isScreenOn) return
         val roots = getYouTubeRoots()
         val pkg = event?.packageName?.toString() ?: roots.firstOrNull()?.packageName?.toString()
 
@@ -162,7 +161,7 @@ class YouTubeAdSkipperService : AccessibilityService() {
     }
 
     private fun scheduleNextPoll() {
-        if (!isYouTubeForeground || !isScreenOn) return
+        if (!isYouTubeForeground || !isScreenInteractive()) return
         isPollingActive = true
         mainHandler.removeCallbacks(pollRunnable)
         val interval = if (isAdCurrentlyActive) POLL_AD_MS else POLL_IDLE_MS
@@ -576,6 +575,9 @@ class YouTubeAdSkipperService : AccessibilityService() {
 
         @Volatile
         private var instance: YouTubeAdSkipperService? = null
+
+        val isRunning: Boolean
+            get() = instance != null
 
         fun syncSleepTimerFromPrefs() {
             instance?.scheduleLocalSleepHandler()

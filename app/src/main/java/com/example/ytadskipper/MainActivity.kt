@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private val countdownRunnable = object : Runnable {
         override fun run() {
+            updateServiceStatus()
             updateSleepStatus()
             updateDebugSection()
             uiHandler.postDelayed(this, 1000L)
@@ -195,10 +196,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateServiceStatus() {
         val enabled = isAccessibilityServiceEnabled()
-        tvServiceStatus.text = if (enabled) {
-            "Trạng thái Hỗ trợ tiếp cận: ĐANG BẬT"
-        } else {
-            "Trạng thái Hỗ trợ tiếp cận: CHƯA BẬT"
+        val running = YouTubeAdSkipperService.isRunning
+        tvServiceStatus.text = when {
+            enabled && running -> "Trạng thái Hỗ trợ tiếp cận: ĐANG BẬT (Đang hoạt động)"
+            enabled && !running -> "Trạng thái Hỗ trợ tiếp cận: ĐÃ BẬT nhưng BỊ HỆ THỐNG NGẮT (hãy tắt bật lại)"
+            else -> "Trạng thái Hỗ trợ tiếp cận: CHƯA BẬT"
         }
     }
 
